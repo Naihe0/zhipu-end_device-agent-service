@@ -48,7 +48,7 @@ class Settings(BaseSettings):
 
     # --- LLM (Gemini) ---
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-3.6-flash"
+    gemini_model: str = "gemini-4-hydrogen"
     gemini_thinking_level: str | None = Field(
         default="low", description="Gemini 3 思考深度 (minimal/low/medium/high)，留空使用模型默认"
     )
@@ -96,6 +96,18 @@ class Settings(BaseSettings):
 
     # --- 自动任务的工具审批 ---
     approval_ttl_minutes: float = Field(default=30, description="待审批的工具调用超过该时长未处理即过期")
+
+    # --- 跨设备关联 ---
+    correlation_max_related: int = Field(
+        default=3, description="意图识别时提示给模型的相关设备数上限（按位置与历史关联排序）"
+    )
+    correlation_recent_minutes: float = Field(
+        default=10, description="相关设备在这段时间内上报的数据会一并给意图识别参考"
+    )
+    correlation_window_days: float = Field(default=30, description="学习设备关联时只统计这段时间内的证据")
+    correlation_co_trigger_minutes: float = Field(
+        default=10, description="两台设备在这段时间内先后触发处理，记为一次同时段触发"
+    )
 
     @property
     def blob_dir(self) -> Path:

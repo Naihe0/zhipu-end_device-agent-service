@@ -22,9 +22,12 @@ from device_agent.app import create_app
 from device_agent.config import Settings
 from device_agent.container import Container
 from device_agent.demo.mock_agent import build_app as build_weather_agent
+from device_agent.demo.mock_device import build_sensor_server
 from device_agent.demo.mock_device import build_server as build_camera
 
 CAMERA_URL = "http://camera.test/mcp"
+SENSOR_URL = "http://sensor.test/mcp"
+WAREHOUSE_CAMERA_URL = "http://camera2.test/mcp"
 WEATHER_CARD_URL = "http://weather.test/.well-known/agent-card.json"
 
 Reply = types.Content | Callable[[list[types.Content], list[types.Tool] | None], types.Content]
@@ -170,7 +173,11 @@ def llm() -> ScriptedLLM:
 
 @pytest.fixture
 def mcp_servers() -> dict[str, Any]:
-    return {CAMERA_URL: build_camera()}
+    return {
+        CAMERA_URL: build_camera(),
+        SENSOR_URL: build_sensor_server(),
+        WAREHOUSE_CAMERA_URL: build_camera("仓库"),
+    }
 
 
 def build_container(settings: Settings, llm: ScriptedLLM, mcp_servers: dict[str, Any]) -> Container:
@@ -206,6 +213,24 @@ CAMERA = {
     "mcp_url": CAMERA_URL,
     "location": "办公室",
     "system_prompt": "关注温度异常（>35°C）与语音指令",
+}
+
+
+SENSOR = {
+    "device_id": "sensor_001",
+    "name": "办公室环境传感器",
+    "device_type": "iot_sensor",
+    "mcp_url": SENSOR_URL,
+    "location": "办公室",
+    "system_prompt": "关注烟雾浓度（>50ppm）与温度异常",
+}
+
+WAREHOUSE_CAMERA = {
+    "device_id": "camera_002",
+    "name": "仓库摄像头",
+    "device_type": "smart_camera",
+    "mcp_url": WAREHOUSE_CAMERA_URL,
+    "location": "仓库",
 }
 
 
@@ -264,6 +289,8 @@ def intent_analysis(**overrides) -> Any:
         "confidence": 0.9,
         "reasoning": "温度超过阈值 35°C",
         "action_required": True,
+        "investigate": False,
+        "related_incident_id": "",
         "instruction": "办公室温度过高，请打开补光灯提示并读取传感器确认",
         "priority": "high",
     }

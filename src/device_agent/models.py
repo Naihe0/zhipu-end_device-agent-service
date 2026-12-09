@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Float, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Float, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from device_agent.database import Base, UTCDateTime, utcnow
@@ -89,6 +89,9 @@ class IntentLog(Base):
     confidence: Mapped[float] = mapped_column(Float, default=0.0)
     reasoning: Mapped[str] = mapped_column(Text, default="")
     action_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    investigate: Mapped[bool] = mapped_column(
+        Boolean, default=False, doc="需要先查看其他设备再决定是否处理（派发调查任务）"
+    )
     instruction: Mapped[str] = mapped_column(Text, default="")
     priority: Mapped[str] = mapped_column(String(20), default="low")
     task_id: Mapped[str | None] = mapped_column(String(100))
@@ -101,18 +104,60 @@ class IntentLog(Base):
 
 
 class Incident(Base):
-    """事件：同一设备在一段时间内的相关触发归并到同一个事件，事件 ID 即自动任务的 A2A contextId。"""
+    """事件：一段时间内的相关触发归并到同一个事件，事件 ID 即自动任务的 A2A contextId。
+
+    事件可以涉及多台设备（见 IncidentDevice），device_id 是最初触发它的设备。
+    """
 
     __tablename__ = "incidents"
 
     incident_id: Mapped[str] = mapped_column(String(100), primary_key=True)
-    device_id: Mapped[str] = mapped_column(String(100), index=True)
+    device_id: Mapped[str] = mapped_column(String(100), index=True, doc="最初触发事件的设备")
     status: Mapped[str] = mapped_column(String(20), default="open", index=True)
     title: Mapped[str] = mapped_column(String(200), default="")
     trigger_count: Mapped[int] = mapped_column(Integer, default=0)
     opened_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     last_triggered_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class IncidentDevice(Base):
+    """事件涉及的设备：触发事件的设备（origin），以及确认属于同一情况、被纳入事件的设备（linked）。
+
+    被纳入的设备之后的触发也归入这个事件。
+    """
+
+    __tablename__ = "incident_devices"
+
+    incident_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    device_id: Mapped[str] = mapped_column(String(100), primary_key=True, index=True)
+    role: Mapped[str] = mapped_column(String(20), default="origin")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    added_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class DeviceLinkObservation(Base):
+    """设备关联的一条证据，用来学习"哪些设备的数据应该一起看"。
+
+    - consulted：处理 source 的触发时查看了 target（单向：反映"看到 A 会去看 B"）
+    - linked：确认二者属于同一情况（双向记录）
+    - co_triggered：二者在短时间内先后触发了处理（双向记录）
+    同一事件中同一种证据只记一次。
+    """
+
+    __tablename__ = "device_link_observations"
+    __table_args__ = (
+        UniqueConstraint(
+            "incident_id", "source_device_id", "target_device_id", "kind", name="uq_device_link_observation"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    incident_id: Mapped[str] = mapped_column(String(100))
+    source_device_id: Mapped[str] = mapped_column(String(100), index=True)
+    target_device_id: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
 
 
 class Approval(Base):

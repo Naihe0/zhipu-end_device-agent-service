@@ -71,3 +71,26 @@ def test_legacy_create_all_database_is_upgraded(database_url):
     assert row[0] == "old_cam" and row[1] in ({}, "{}")
     assert {"incidents", "approvals", "alembic_version"} <= tables
     assert diff == []
+
+
+def test_existing_incidents_get_their_device_as_member(database_url):
+    async def run():
+        engine = create_engine(database_url)
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda c: command.upgrade(alembic_config(c), "0002"))
+            await conn.execute(
+                text(
+                    "INSERT INTO incidents (incident_id, device_id, status, title, trigger_count, "
+                    "opened_at, last_triggered_at) VALUES ('inc-1', 'cam', 'open', 't', 1, "
+                    "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                )
+            )
+        await init_db(engine)
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(text("SELECT incident_id, device_id, role FROM incident_devices"))
+            ).all()
+        await engine.dispose()
+        return rows
+
+    assert [tuple(r) for r in asyncio.run(run())] == [("inc-1", "cam", "origin")]

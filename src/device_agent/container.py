@@ -24,6 +24,7 @@ from device_agent.config import Settings
 from device_agent.database import create_engine, create_session_factory, init_db, utcnow
 from device_agent.services.approvals import ApprovalService
 from device_agent.services.connections import DeviceConnectionHub
+from device_agent.services.correlation import CorrelationService
 from device_agent.services.devices import DeviceService
 from device_agent.services.event_store import EventStore, create_event_store
 from device_agent.services.incidents import IncidentService
@@ -31,6 +32,7 @@ from device_agent.services.intent_monitor import IntentMonitor
 from device_agent.services.llm import LLMClient, create_llm
 from device_agent.services.mcp_gateway import ClientFactory, MCPGateway
 from device_agent.services.memory import ConversationMemory
+from device_agent.services.observation import ObservationTools
 from device_agent.services.orchestrator import Orchestrator
 from device_agent.services.policy import Origin
 from device_agent.services.remote_agents import RemoteAgentService
@@ -52,6 +54,7 @@ class Container:
     hub: DeviceConnectionHub
     incidents: IncidentService
     approvals: ApprovalService
+    correlation: CorrelationService
     orchestrator: Orchestrator
     task_store: DatabaseTaskStore
     push_store: DatabasePushNotificationConfigStore
@@ -82,8 +85,25 @@ class Container:
         hub = DeviceConnectionHub(devices, store, settings.max_upload_bytes)
         incidents = IncidentService(sessions, settings.incident_quiet_minutes)
         approvals = ApprovalService(sessions, devices, settings.approval_ttl_minutes, notify=hub.send)
+        correlation = CorrelationService(
+            sessions,
+            devices,
+            incidents,
+            max_related=settings.correlation_max_related,
+            window_days=settings.correlation_window_days,
+            co_trigger_minutes=settings.correlation_co_trigger_minutes,
+        )
+        observation = ObservationTools(
+            devices, store, incidents, correlation, max_image_bytes=settings.intent_max_media_bytes
+        )
         orchestrator = Orchestrator(
-            llm, devices, agents, approvals, max_steps=settings.orchestrator_max_steps
+            llm,
+            devices,
+            agents,
+            approvals,
+            observation,
+            correlation,
+            max_steps=settings.orchestrator_max_steps,
         )
 
         card = base_card(settings)
@@ -111,14 +131,19 @@ class Container:
             settings,
             incidents=incidents,
             approvals=approvals,
+            correlation=correlation,
             submit=lambda text, meta, context_id: local_client.send(
-                text, metadata=meta, context_id=context_id, origin=Origin.DEVICE
+                text,
+                metadata=meta,
+                context_id=context_id,
+                origin=Origin.DEVICE,
+                device_id=meta.get("device_id"),
             ),
             notify=hub.send,
         )
         return cls(
             settings=settings, engine=engine, sessions=sessions, http=http, llm=llm, mcp=mcp, store=store,
-            devices=devices, agents=agents, hub=hub, incidents=incidents, approvals=approvals,
+            devices=devices, agents=agents, hub=hub, incidents=incidents, approvals=approvals, correlation=correlation,
             orchestrator=orchestrator, task_store=task_store,
             push_store=push_store, handler=handler, local_client=local_client, monitor=monitor, card=card,
         )  # fmt: skip

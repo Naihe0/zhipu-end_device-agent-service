@@ -172,6 +172,7 @@ class IntentLogOut(BaseModel):
     confidence: float
     reasoning: str
     action_required: bool
+    investigate: bool
     instruction: str
     priority: str
     category: str
@@ -218,9 +219,39 @@ class ApprovalOut(BaseModel):
     decided_at: datetime | None
 
 
+class IncidentDeviceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    device_id: str
+    role: str = Field(description="origin：触发事件的设备；linked：确认属于同一情况、被纳入事件的设备")
+    reason: str
+    added_at: datetime
+
+
+class IncidentLinkRequest(BaseModel):
+    device_id: str
+    reason: str = Field(default="操作员纳入", max_length=500)
+
+
 class IncidentDetailOut(IncidentOut):
+    devices: list[IncidentDeviceOut] = Field(default_factory=list)
     intents: list[IntentLogOut] = Field(default_factory=list)
     approvals: list[ApprovalOut] = Field(default_factory=list)
+
+
+class RelatedDeviceOut(BaseModel):
+    device_id: str
+    name: str
+    device_type: str
+    location: str | None
+    online: bool
+    score: float = Field(description="相关度：同属当前事件、历史关联证据、同一位置、正在出事等加权")
+    reasons: list[str]
+    evidence: dict[str, int] = Field(
+        description="近期证据计数（按事件去重）：consulted 处理时查看过、linked 确认相关、co_triggered 同时段触发"
+    )
+    incidents_considered: int = Field(description="统计窗口内该设备参与的事件数")
+    active_incident_id: str | None
 
 
 class ApprovalDecision(BaseModel):

@@ -10,6 +10,7 @@ from device_agent.schemas import (
     DeviceUpdate,
     EventOut,
     IngestMessage,
+    RelatedDeviceOut,
     StreamStatsOut,
     ToolCallOut,
     ToolCallRequest,
@@ -98,6 +99,28 @@ async def stream_stats(device_id: str, c: Deps) -> StreamStatsOut:
         last_event_id=last[-1].id if last else None,
         last_event_at=last[-1].created_at if last else None,
     )
+
+
+@router.get("/{device_id}/related", summary="可能相关的设备（意图识别时提示给模型的依据）")
+async def related_devices(
+    device_id: str, c: Deps, limit: Annotated[int, Query(ge=1, le=50)] = 10
+) -> list[RelatedDeviceOut]:
+    device = await c.devices.get(device_id)
+    return [
+        RelatedDeviceOut(
+            device_id=r.device.device_id,
+            name=r.device.name,
+            device_type=r.device.device_type,
+            location=r.device.location,
+            online=r.device.is_online,
+            score=r.score,
+            reasons=r.reasons(),
+            evidence=r.evidence,
+            incidents_considered=r.incidents_considered,
+            active_incident_id=r.active_incident.incident_id if r.active_incident else None,
+        )
+        for r in await c.correlation.related(device, limit=limit)
+    ]
 
 
 @router.post("/{device_id}/messages", summary="通过 WebSocket 向设备推送消息")

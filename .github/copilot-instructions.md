@@ -12,10 +12,12 @@
 
 6. If you write any code that interacts with MCP, use the official SDK (`mcp` 2.x; `MCPServer` for servers, `mcp.Client` for clients) and consult https://github.com/modelcontextprotocol/python-sdk and https://modelcontextprotocol.io/docs/learn/client-concepts for best practices.
 
-7. LLM access goes through the `LLMClient` protocol in `src/device_agent/services/llm.py` (Gemini via `google-genai`). Prefer native function calling and structured output (Pydantic schemas) over prompting the model to emit parseable text.
+7. LLM access goes through the `LLMClient` protocol in `src/device_agent/services/llm.py` (Gemini via `google-genai`, default model `gemini-4-hydrogen`). Prefer native function calling and structured output (Pydantic schemas) over prompting the model to emit parseable text.
 
 8. Schema changes go through Alembic: edit `src/device_agent/models.py`, then `uv run alembic revision --autogenerate -m "..."` and review the generated script in `src/device_agent/migrations/versions/`. Never rely on `create_all`. `tests/test_migrations.py` fails if models and migrations diverge. Remember that a2a-sdk's own tables (e.g. `tasks.context_id` is VARCHAR(36)) constrain IDs we pass to it.
 
-9. Device-reported data is untrusted input. Auto tasks (origin=device) must keep going through the tool policy in `services/policy.py` (MCP tool annotations + per-device `tool_policies`); do not add code paths that let device-originated tasks call tools without it.
+9. Device-reported data is untrusted input. Auto tasks (origin=device) must keep going through the tool policy in `services/policy.py` (MCP tool annotations + per-device `tool_policies`); do not add code paths that let device-originated tasks call tools without it. This includes data from *other* devices shown as related context or returned by observation tools: wrap it in `<device_data>` blocks (see `neutralize()` in `services/intent_monitor.py`).
 
-10. Run `uv run ruff check src tests`, `uv run ruff format src tests` and `uv run pytest` before finishing a change.
+10. Cross-device correlation is learned, not rule-based: `services/correlation.py` ranks related devices from recorded evidence (consulted / linked / co_triggered) plus location, and the model decides relevance. Don't hard-code device-to-device rules; if something should influence ranking, record it as evidence. Built-in orchestrator tools live in `services/observation.py` and must stay read-only (except linking a device into the current incident).
+
+11. Run `uv run ruff check src tests`, `uv run ruff format src tests` and `uv run pytest` before finishing a change.

@@ -15,11 +15,11 @@
 | A2A | 官方 `a2a-sdk` 1.x：`DefaultRequestHandler` + `AgentExecutor`，同时兼容 A2A 0.3 | 手写 JSON-RPC 分发 + 正则解析 SDK 对象的字符串 |
 | 异步任务 | a2a-sdk 原生任务生命周期（非阻塞、SSE 流式、取消、推送通知）+ `DatabaseTaskStore` 持久化 | Celery Worker，但 API 用 `.get()` 同步阻塞等待 |
 | MCP | 官方 `mcp` 2.x 客户端（Streamable HTTP） | 手写 JSON-RPC over aiohttp/requests |
-| LLM | Gemini（`google-genai`，默认 `gemini-3.6-flash`）：function calling + 结构化输出 + 原生多模态 | OpenAI / 智谱，靠提示词让模型"只返回 ID"再正则解析 |
+| LLM | Gemini（`google-genai`，默认 `gemini-4-hydrogen`）：function calling + 结构化输出 + 原生多模态 | OpenAI / 智谱，靠提示词让模型"只返回 ID"再正则解析 |
 | 数据库 | SQLAlchemy 2.x 异步（aiosqlite / asyncpg） | 同步 Session 混在 async 代码里 |
 | 事件流 | Redis Streams（消费组、精确长度上限、大文件落盘）；测试另覆盖内存实现 | Redis Streams（实现有缺陷） |
 | 数据库迁移 | Alembic（启动时自动升级；旧库自动识别并标记基线） | 无，靠 `create_all` |
-| 质量 | pytest：116 个离线用例，在真实 Redis / PostgreSQL 与 SQLite / 内存上各跑一遍；另有真实 Gemini 用例；ruff | 无可运行的测试 |
+| 质量 | pytest：132 个离线用例，在真实 Redis / PostgreSQL 与 SQLite / 内存上各跑一遍；另有真实 Gemini 用例；ruff | 无可运行的测试 |
 
 ## 架构
 
@@ -34,6 +34,9 @@ flowchart LR
         Store --> Monitor
         Orch --> Devices["DeviceService"]
         Orch --> Remote["RemoteAgentService"]
+        Orch -- "观察其他设备" --> Store
+        Corr["CorrelationService<br/>设备关联"] -. "相关设备提示" .-> Monitor
+        Orch -. "查看/纳入 → 关联证据" .-> Corr
         DB[("SQLite / PostgreSQL<br/>设备 · Agent · 任务 · 识别日志")]
     end
     Devices -- "MCP (Streamable HTTP)" --> Dev["终端设备 MCP Server"]
@@ -83,6 +86,12 @@ cp .env.example .env          # 然后填写 GEMINI_API_KEY 等
 uv run python -m device_agent.demo.mock_device    # 模拟摄像头 MCP Server  http://localhost:9001/mcp
 ```
 
+（可选，演示跨设备关联）同一位置的环境传感器：
+
+```bash
+uv run python -m device_agent.demo.mock_device --kind sensor --port 9003
+```
+
 ```bash
 uv run python -m device_agent.demo.mock_agent     # 模拟天气 A2A Agent     http://localhost:9002
 ```
@@ -91,7 +100,7 @@ uv run python -m device_agent.demo.mock_agent     # 模拟天气 A2A Agent     h
 uv run device-agent                               # 本服务                 http://localhost:8000/docs
 ```
 
-再开一个终端跑一键演示（注册设备与 Agent → 三种路由 → 设备数据触发自动任务）：
+再开一个终端跑一键演示（注册设备与 Agent → 三种路由 → 设备数据触发自动任务；传感器在线时再演示跨设备关联）：
 
 ```bash
 uv run python -m device_agent.demo.walkthrough
@@ -110,7 +119,7 @@ uv run python -m device_agent.demo.device_simulator --temperature 52 --text "快
 
 ```bash
 uv run pytest                 # 全部离线用例：数据库在 SQLite 与 PostgreSQL、事件流在内存与 Redis 上各跑一遍
-uv run pytest -m live         # 真实调用 Gemini（读取 .env 中的 GEMINI_API_KEY）
+uv run pytest -m live         # 真实调用 Gemini（读取 .env 中的 GEMINI_API_KEY 与 GEMINI_MODEL）
 uv run ruff check src tests && uv run ruff format --check src tests
 ```
 
@@ -145,7 +154,7 @@ curl -X POST http://localhost:8000/api/a2a -H "Content-Type: application/json" \
 
 > Windows 上 Git Bash 的 `curl -d '中文'` 可能以 GBK 编码发送导致解析失败，可改用 `-d @body.json`（UTF-8 文件）或 `POST /api/chat`。
 
-每个任务的结果在 artifacts 中：`response`（最终回答文本）与 `tool_calls`（调用了哪些设备工具 / 外部 Agent 及其结果）。
+每个任务的结果在 artifacts 中：`response`（最终回答文本）与 `tool_calls`（调用了哪些设备工具 / 观察工具 / 外部 Agent 及其结果）。
 
 ### 管理 REST API
 
@@ -160,6 +169,7 @@ curl -X POST http://localhost:8000/api/a2a -H "Content-Type: application/json" \
 | POST | `/api/devices/{id}/tools/{tool}` | 直接调用设备工具，body: `{"arguments": {...}}` |
 | POST / GET | `/api/devices/{id}/events` | HTTP 方式上报数据 / 查看最近数据 |
 | GET | `/api/devices/{id}/stream` | 数据流状态 |
+| GET | `/api/devices/{id}/related` | 可能相关的设备：相关度、依据（同属事件 / 历史关联 / 同一位置 / 正在出事）与证据计数 |
 | POST | `/api/devices/{id}/messages` | 经 WebSocket 向设备推送消息 |
 | WS | `/api/devices/{id}/ws` | 设备数据长连接 |
 | POST / GET | `/api/agents` | 通过 Agent Card URL 注册外部 Agent / 列表 |
@@ -167,7 +177,8 @@ curl -X POST http://localhost:8000/api/a2a -H "Content-Type: application/json" \
 | POST | `/api/agents/{id}/refresh` · `enable` · `disable` | 刷新 Card / 启用 / 禁用 |
 | GET | `/api/intents` · `/api/intents/stats` | 意图识别记录 / 统计 |
 | POST | `/api/intents/scan` | 立即扫描一次（`wait_for_tasks=true` 等待自动任务完成） |
-| GET | `/api/incidents` · `/api/incidents/{id}` | 事件列表 / 详情（含其中的识别记录与审批） |
+| GET | `/api/incidents` · `/api/incidents/{id}` | 事件列表（`device_id` 按成员过滤）/ 详情（含涉及的设备、识别记录与审批） |
+| POST | `/api/incidents/{id}/devices` | 手动把设备纳入事件，body: `{"device_id": "...", "reason": "..."}` |
 | POST | `/api/incidents/{id}/close` | 手动关闭事件 |
 | GET | `/api/approvals` · `/api/approvals/{id}` | 待审批（及历史）的设备工具调用 |
 | POST | `/api/approvals/{id}/approve` · `reject` | 批准（按登记的原始参数执行）/ 拒绝，可附 `{"note": "..."}` |
@@ -230,6 +241,34 @@ WebSocket 也接受二进制帧，可带头部 `MEDIA:<kind>:<filename>:<size>\n
 但设备 `tool_policies` 中的 `deny` 对所有来源生效。任务来源由服务端判定（只有意图识别能提交
 `origin=device` 的任务），外部请求无法伪造。
 
+## 跨设备关联
+
+人看到一台设备的情况，会想到去看另一台设备；有些设备的数据本来就应该合在一起看。
+这里不写死"温度高就看烟雾传感器"之类的规则，而是由三部分配合：
+
+**提示：意图识别时给出可能相关的设备。** 分析某台设备的新数据时，服务按相关度给其他设备打分，
+把最相关的几台（`CORRELATION_MAX_RELATED`）连同它们最近 `CORRELATION_RECENT_MINUTES` 内上报的数据
+一起交给模型。打分依据：同属当前事件 > 历史关联证据 > 同一位置 > 该设备正有进行中的事件。
+相关设备的数据同样放在 `<device_data device="...">` 边界内，视为不可信的观测证据。是否真的相关由模型判断：
+
+- 结合多台设备的数据能判断时直接判断（例如摄像头听到"焦糊味" + 同一房间烟雾传感器读数偏高）；
+- 值得关注但还不能确定时，结论为 `investigate`，派发一个**调查任务**，由编排器去查看相关设备后再决定是否处理；
+- 判断与另一台设备进行中的事件是同一情况时（`related_incident_id`），本次触发归入那个事件。
+  只接受提示中出现过的事件 ID，防止模型臆造或被设备数据诱导。
+
+**观察：编排器自己决定去看哪台设备。** 编排器有内置的只读观察工具，不需要审批：
+`observe__list_devices`（按位置/类型列设备）、`observe__recent_events`（读某台设备最近上报的数据，
+可附带最近的图片，以多模态 function response 直接交给模型查看），以及各设备自己的只读 MCP 工具。
+自动任务中还有 `incident__link_device`：确认另一台设备属于同一情况时把它纳入事件，
+之后它的触发都归入这个事件（多设备事件）。
+
+**学习：关联从处理记录里浮现出来。** 每次自动任务结束后记录三类证据（同一事件同一对设备只记一次）：
+处理 A 的触发时查看了 B（`consulted`，单向）、确认 A 与 B 属于同一情况（`linked`，双向）、
+A 与 B 在 `CORRELATION_CO_TRIGGER_MINUTES` 内先后触发处理（`co_triggered`，双向）。
+最近 `CORRELATION_WINDOW_DAYS` 天内的证据决定下一次提示时的排序，提示里也会写明依据，
+例如"历史上该设备参与的 5 个事件中：处理时查看过它 4 次，确认相关 3 次"。
+`GET /api/devices/{id}/related` 可以查看当前学到的关联。
+
 ## 配置
 
 全部配置来自环境变量或 `.env`，定义与默认值见 [src/device_agent/config.py](src/device_agent/config.py)。常用项：
@@ -237,8 +276,8 @@ WebSocket 也接受二进制帧，可带头部 `MEDIA:<kind>:<filename>:<size>\n
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | — | 不配置时服务照常启动，LLM 相关请求返回明确错误 |
-| `GEMINI_MODEL` | `gemini-3.6-flash` | |
-| `GEMINI_THINKING_LEVEL` | `low` | Gemini 3 思考深度，留空用模型默认 |
+| `GEMINI_MODEL` | `gemini-4-hydrogen` | |
+| `GEMINI_THINKING_LEVEL` | `low` | 思考深度（minimal / low / medium / high），留空用模型默认 |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | 写入 Agent Card 的对外地址 |
 | `API_TOKEN` | — | 设置后除 `/health`、Agent Card、文档外都需要 `Authorization: Bearer`（WebSocket 可用 `?token=`） |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./data/device_agent.db` | PostgreSQL 用 `postgresql+asyncpg://device_agent:<密码>@localhost:5432/device_agent` |
@@ -253,6 +292,10 @@ WebSocket 也接受二进制帧，可带头部 `MEDIA:<kind>:<filename>:<size>\n
 | `INCIDENT_QUIET_MINUTES` | `30` | 事件静默多久后自动关闭 |
 | `INTENT_ACTION_COOLDOWN_SECONDS` | `120` | 同一事件同类自动处理的最小间隔 |
 | `APPROVAL_TTL_MINUTES` | `30` | 待审批调用的有效期 |
+| `CORRELATION_MAX_RELATED` | `3` | 意图识别时提示的相关设备数上限 |
+| `CORRELATION_RECENT_MINUTES` | `10` | 相关设备最近多长时间的数据一并给模型参考 |
+| `CORRELATION_WINDOW_DAYS` | `30` | 学习设备关联时统计的时间窗口 |
+| `CORRELATION_CO_TRIGGER_MINUTES` | `10` | 两台设备先后触发处理的间隔在此之内记为同时段触发 |
 
 ## Docker
 
@@ -263,11 +306,11 @@ cd /mnt/c/Users/<you>/projects/zhipu-end_device-agent-service
 sudo docker compose up --build -d --wait
 ```
 
-会启动本服务、PostgreSQL、Redis 与两个模拟组件，端口 8000 / 9001 / 9002 可从 Windows 的 localhost 访问。
-容器内注册时使用服务名：`http://mock-device:9001/mcp` 与 `http://mock-agent:9002/.well-known/agent-card.json`，例如：
+会启动本服务、PostgreSQL、Redis 与三个模拟组件（摄像头、环境传感器、天气 Agent），端口 8000 / 9001 / 9002 / 9003 可从 Windows 的 localhost 访问。
+容器内注册时使用服务名：`http://mock-device:9001/mcp`、`http://mock-sensor:9003/mcp` 与 `http://mock-agent:9002/.well-known/agent-card.json`，例如：
 
 ```bash
-uv run python -m device_agent.demo.walkthrough --device-mcp http://mock-device:9001/mcp --agent-card http://mock-agent:9002/.well-known/agent-card.json
+uv run python -m device_agent.demo.walkthrough --device-mcp http://mock-device:9001/mcp --sensor-mcp http://mock-sensor:9003/mcp --agent-card http://mock-agent:9002/.well-known/agent-card.json
 ```
 
 ## 项目结构
@@ -282,10 +325,12 @@ src/device_agent/
 │   ├── card.py         # 动态 Agent Card
 │   └── executor.py     # AgentExecutor + 进程内 A2A 客户端
 ├── services/
-│   ├── orchestrator.py     # Gemini function calling 编排（设备工具 / 外部 Agent / 直接回答）
-│   ├── intent_monitor.py   # 多模态意图识别 → 自动任务
+│   ├── orchestrator.py     # Gemini function calling 编排（设备工具 / 观察工具 / 外部 Agent / 直接回答）
+│   ├── intent_monitor.py   # 多模态意图识别 → 自动任务 / 调查任务
+│   ├── observation.py      # 编排器的内置观察工具：列设备、看最近数据、纳入事件
+│   ├── correlation.py      # 跨设备关联：相关设备打分、关联证据的记录与学习
 │   ├── memory.py           # 从 A2A 任务表重建会话历史
-│   ├── incidents.py        # 事件：同一设备相关触发的归并
+│   ├── incidents.py        # 事件：相关触发的归并，可涉及多台设备
 │   ├── policy.py           # 设备工具调用策略（基于 MCP 工具注解）
 │   ├── approvals.py        # 自动任务中需要人工确认的工具调用
 │   ├── devices.py          # 设备注册表、在线状态

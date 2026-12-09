@@ -1,10 +1,14 @@
-"""模拟终端设备：一个用官方 MCP SDK 实现的智能摄像头 MCP Server（Streamable HTTP）。
+"""模拟终端设备：用官方 MCP SDK 实现的 MCP Server（Streamable HTTP）。
+
+- camera：智能摄像头（拍照、场景分析、温湿度、补光灯、重启）
+- sensor：环境传感器（温度、烟雾浓度、湿度、声光报警器），用来演示跨设备关联
 
 工具都声明了 MCP 标准注解（readOnlyHint / destructiveHint），服务据此决定自动任务能否直接调用：
-只读工具与 set_light（非破坏性）直接执行；reboot_device（破坏性）在自动任务中需要人工审批。
+只读工具与 set_light / set_alarm（非破坏性）直接执行；reboot_device（破坏性）在自动任务中需要人工审批。
 
 运行: uv run python -m device_agent.demo.mock_device --port 9001
-MCP 端点: http://localhost:9001/mcp
+      uv run python -m device_agent.demo.mock_device --kind sensor --port 9003
+MCP 端点: http://localhost:<port>/mcp
 """
 
 import argparse
@@ -90,14 +94,52 @@ def build_server(location: str = "办公室") -> MCPServer:
     return server
 
 
+def build_sensor_server(location: str = "办公室") -> MCPServer:
+    server = MCPServer(
+        "mock-env-sensor",
+        instructions=f"位于{location}的环境传感器：温度、烟雾浓度、湿度，带声光报警器。",
+        version="1.0.0",
+    )
+    state: dict[str, Any] = {"alarm_on": False}
+
+    @server.tool(description="读取环境传感器：温度(°C)、烟雾浓度(ppm)、湿度(%)", annotations=READ_ONLY)
+    def read_sensor_data() -> dict:
+        return {
+            "location": location,
+            "readings": {
+                "temperature": {"value": round(24 + random.uniform(-1, 1), 1), "unit": "°C"},
+                "smoke": {"value": round(random.uniform(2, 8), 1), "unit": "ppm"},
+                "humidity": {"value": round(50 + random.uniform(-5, 5), 1), "unit": "%"},
+            },
+            "alarm_on": state["alarm_on"],
+            "read_at": datetime.now().isoformat(timespec="seconds"),
+        }
+
+    @server.tool(
+        description="打开/关闭声光报警器",
+        annotations=ToolAnnotations(
+            readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False
+        ),
+    )
+    def set_alarm(on: bool) -> dict:
+        state["alarm_on"] = on
+        return {"alarm_on": on}
+
+    return server
+
+
+BUILDERS = {"camera": build_server, "sensor": build_sensor_server}
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="模拟智能摄像头 MCP Server")
+    parser = argparse.ArgumentParser(description="模拟终端设备 MCP Server")
+    parser.add_argument("--kind", choices=sorted(BUILDERS), default="camera")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=9001)
     parser.add_argument("--location", default="办公室")
     args = parser.parse_args()
-    print(f"MCP 端点: http://{args.host}:{args.port}/mcp")
-    build_server(args.location).run(
+    print(f"MCP 端点 ({args.kind}): http://{args.host}:{args.port}/mcp")
+    BUILDERS[args.kind](args.location).run(
         transport="streamable-http", host=args.host, port=args.port, streamable_http_path="/mcp"
     )
 

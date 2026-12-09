@@ -21,6 +21,8 @@ def analysis(**overrides) -> IntentAnalysis:
         "confidence": 0.9,
         "reasoning": "温度 41.5°C 超过阈值 35°C",
         "action_required": True,
+        "investigate": False,
+        "related_incident_id": "",
         "instruction": "办公室温度过高，请打开补光灯提示并读取传感器确认",
         "priority": "high",
     }

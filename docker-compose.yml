@@ -1,7 +1,7 @@
-# 完整部署栈：本服务 + PostgreSQL + Redis Streams + 模拟摄像头 (MCP) + 模拟天气 Agent (A2A)
+# 完整部署栈：本服务 + PostgreSQL + Redis Streams + 模拟摄像头与环境传感器 (MCP) + 模拟天气 Agent (A2A)
 # 需要在 .env 中设置 GEMINI_API_KEY 与 POSTGRES_APP_PASSWORD，然后: docker compose up --build
 # 容器内注册设备/Agent 时使用服务名：
-#   mcp_url  = http://mock-device:9001/mcp
+#   mcp_url  = http://mock-device:9001/mcp（摄像头） · http://mock-sensor:9003/mcp（环境传感器）
 #   card_url = http://mock-agent:9002/.well-known/agent-card.json
 services:
   app:
@@ -9,7 +9,7 @@ services:
     ports: ["8000:8000"]
     environment:
       GEMINI_API_KEY: ${GEMINI_API_KEY:?在 .env 中设置 GEMINI_API_KEY}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.6-flash}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-4-hydrogen}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
       API_TOKEN: ${API_TOKEN:-}
       DATABASE_URL: postgresql+asyncpg://device_agent:${POSTGRES_APP_PASSWORD:?在 .env 中设置 POSTGRES_APP_PASSWORD}@postgres:5432/device_agent
@@ -47,6 +47,15 @@ services:
     ports: ["9001:9001"]
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 9001), 2)"]
+      interval: 5s
+      retries: 10
+
+  mock-sensor:
+    build: .
+    command: ["python", "-m", "device_agent.demo.mock_device", "--kind", "sensor", "--host", "0.0.0.0", "--port", "9003"]
+    ports: ["9003:9003"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 9003), 2)"]
       interval: 5s
       retries: 10
 

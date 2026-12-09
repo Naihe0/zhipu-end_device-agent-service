@@ -252,6 +252,7 @@ sequenceDiagram
     participant Hub as ConnectionHub<br/>(services/connections.py)
     participant Store as EventStore<br/>(Redis Streams)
     participant Mon as IntentMonitor<br/>(services/intent_monitor.py)
+    participant Corr as CorrelationService<br/>(services/correlation.py)
     participant DB as 数据库
     participant Device as 终端设备 MCP Server
     participant Ext as 外部 A2A Agent
@@ -294,6 +295,9 @@ sequenceDiagram
             DevSvc->>MCP: call_tool()
             MCP->>Device: tools/call
             Device-->>MCP: 结果
+        else 观察工具 observe__*（只读）
+            Orch->>DevSvc: 按位置/类型列设备
+            Orch->>Store: 某台设备最近上报的数据（可附带图片，作为多模态 function response）
         else 外部 Agent agent__*
             Orch->>Remote: send(message)
             Remote->>Ext: A2A SendMessage
@@ -332,21 +336,34 @@ sequenceDiagram
     loop 每 INTENT_SCAN_INTERVAL_SECONDS
         Mon->>Store: read_new（消费组 intent-monitor）
         Mon->>DevSvc: 设备信息与 system_prompt
-        Mon->>DB: 设备进行中的事件及其处理记录、待审批
-        Mon->>LLM: 设备信息 + 事件上下文 + <device_data>（文本/传感器/图片/音频）→ IntentAnalysis(JSON schema)
+        Mon->>DB: 设备所在的进行中事件（含涉及的设备）、处理记录、待审批
+        Mon->>Corr: 相关设备（同属事件 / 历史关联证据 / 同一位置 / 正在出事）
+        Mon->>Store: 相关设备最近 CORRELATION_RECENT_MINUTES 的数据
+        Mon->>LLM: 设备信息 + 事件上下文 + <device_data>（本设备）+ 相关设备及其 <device_data> → IntentAnalysis(JSON schema)
         Mon->>DB: 保存识别日志
-        opt 需要行动且置信度达标
-            Mon->>DB: 归入进行中的事件（或开启新事件）
+        opt 需要行动或需要调查（investigate），且置信度达标
+            alt related_incident_id 是提示中出现过的进行中事件
+                Mon->>DB: 归入该事件并把本设备纳入
+                Mon->>Corr: 记录 linked 证据
+            else
+                Mon->>DB: 归入设备所在的进行中事件（或开启新事件）
+            end
+            Mon->>Corr: 记录近期也触发过处理的设备（co_triggered）
             alt 同类处理进行中 / 冷却期内（用户指令除外）
                 Mon->>DB: 记为 suppressed，合并到事件
             else
                 Mon->>Handler: 进程内提交 SendMessage（origin=device，contextId=事件 ID）
                 Handler->>Exec: execute()
                 Exec->>DB: 按 contextId 从任务表重建历史（含之前的工具调用与审批状态）
-                Exec->>Orch: run(origin=device)
+                Exec->>Orch: run(origin=device, 触发设备)：[自动任务] 或 [调查任务] + 可能相关的设备
                 opt 调用的工具不是只读/非破坏性（MCP 注解）
                     Orch->>DB: 登记待审批，不执行
                 end
+                opt incident__link_device：确认另一台设备属于同一情况
+                    Orch->>DB: 把设备纳入事件（之后它的触发归入该事件）
+                    Orch->>Corr: 记录 linked 证据
+                end
+                Orch->>Corr: 记录这次处理查看过的其他设备（consulted）
                 Handler-->>Mon: Task 结果
                 Mon->>DB: 日志记录 task_id / 状态 / 结果
                 Mon->>Hub: 推送 task_result
@@ -379,10 +396,12 @@ sequenceDiagram
 | A2A 请求处理 | a2a-sdk `DefaultRequestHandler` | JSON-RPC 分发、任务生命周期、SSE 流式、取消、推送通知、`DatabaseTaskStore` 持久化 |
 | AgentExecutor | `a2a/executor.py` | 把 A2A 消息（文本/图片/音频/数据）交给编排器，发布进度与结果 |
 | Agent Card | `a2a/card.py` | 基础信息来自配置，技能随在线设备与外部 Agent 动态生成 |
-| 编排器 | `services/orchestrator.py` | Gemini function calling：设备工具、外部 Agent、直接回答；多轮上下文 |
+| 编排器 | `services/orchestrator.py` | Gemini function calling：设备工具、观察工具、外部 Agent、直接回答；多轮上下文 |
 | 意图识别 | `services/intent_monitor.py` | 读取事件流新数据，多模态分析，归入事件、冷却合并，必要时自动提交 A2A 任务并回推设备 |
 | 会话记忆 | `services/memory.py` | 按 contextId 从 A2A 任务表重建历史（含工具调用摘要与审批状态），重启后仍在 |
-| 事件 | `services/incidents.py` | 同一设备相关触发的归并；事件 ID 即自动任务的 contextId |
+| 事件 | `services/incidents.py` | 属于同一情况的触发归并，可涉及多台设备；事件 ID 即自动任务的 contextId |
+| 观察工具 | `services/observation.py` | 编排器内置的只读工具：列设备、看某台设备最近上报的数据（可附图片）；自动任务中可把设备纳入事件 |
+| 跨设备关联 | `services/correlation.py` | 给其他设备按相关度打分供意图识别参考；记录 consulted / linked / co_triggered 证据并据此学习 |
 | 工具策略 / 审批 | `services/policy.py` · `services/approvals.py` | 按 MCP 工具注解判断自动任务能否直接执行；需要确认的调用登记审批，批准后按原参数执行 |
 | 设备服务 | `services/devices.py` | 设备注册表、工具缓存、在线状态、探活 |
 | MCP 网关 | `services/mcp_gateway.py` | 官方 MCP SDK 客户端（Streamable HTTP） |

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from device_agent.app import create_app
 from device_agent.config import Settings
 from device_agent.services.llm import create_llm
-from tests.conftest import CAMERA, WEATHER_CARD_URL, build_container
+from tests.conftest import CAMERA, SENSOR, WAREHOUSE_CAMERA, WEATHER_CARD_URL, build_container
 
 pytestmark = pytest.mark.live
 
@@ -102,3 +102,45 @@ def test_repeated_anomaly_does_not_trigger_duplicate_handling(live_client: TestC
     )
     # 模型看到事件已处理而判断无需行动，或代码层冷却合并：都不应再次派发任务
     assert second["task_state"] in (None, "suppressed"), second
+
+
+def test_looks_at_another_cameras_recent_image(live_client: TestClient):
+    live_client.post("/api/devices", json=WAREHOUSE_CAMERA).raise_for_status()
+    image = base64.b64encode(solid_png((220, 20, 20))).decode()
+    live_client.post(
+        "/api/devices/camera_002/events",
+        json={
+            "type": "media",
+            "kind": "image",
+            "media_type": "image/png",
+            "filename": "door.png",
+            "data_b64": image,
+        },
+    ).raise_for_status()
+    body = live_client.post(
+        "/api/chat", json={"message": "仓库摄像头最近拍到的画面主要是什么颜色？请直接看图片，只回答颜色。"}
+    ).json()
+    assert body["state"] == "completed", body
+    calls = [c for c in body["tool_calls"] if c["function"] == "observe__recent_events"]
+    assert calls and calls[0]["arguments"].get("include_images"), body["tool_calls"]
+    assert "红" in body["text"], body
+
+
+def test_burning_smell_makes_agent_check_the_smoke_sensor(live_client: TestClient):
+    live_client.post("/api/devices", json=SENSOR).raise_for_status()
+    # 传感器读数偏高但未超过自身阈值：单看它不一定要处理
+    live_client.post(
+        "/api/devices/sensor_001/events",
+        json={"type": "sensor_data", "data": {"smoke_ppm": 42, "temperature": 27}},
+    ).raise_for_status()
+    live_client.post("/api/intents/scan", params={"wait_for_tasks": True}).raise_for_status()
+
+    log = _report_and_scan(
+        live_client, {"type": "text", "text": "（语音转写）这里好像有一股焦糊味，是不是哪里烧起来了？"}
+    )
+    assert log["task_state"] == "completed", log
+    evidence = {r["device_id"]: r for r in live_client.get("/api/devices/camera_001/related").json()}[
+        "sensor_001"
+    ]
+    # 摄像头闻不到味道：模型应当去查看同一房间的烟雾传感器（查看过或确认相关）
+    assert evidence["evidence"]["consulted"] + evidence["evidence"]["linked"] >= 1, (log, evidence)

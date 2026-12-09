@@ -3,7 +3,7 @@
 任务生命周期、持久化（DatabaseTaskStore）、流式推送（SSE）、取消与推送通知均由 a2a-sdk
 的 DefaultRequestHandler 负责，这里只实现业务逻辑。
 
-任务来源（origin）取自服务端的 ServerCallContext.state，而不是消息里的 metadata：
+任务来源（origin）及触发设备取自服务端的 ServerCallContext.state，而不是消息里的 metadata：
 外部 JSON-RPC 请求一律是 client；只有进程内的 LocalA2AClient（意图识别）能标记为 device。
 """
 
@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 INLINE_MIME_PREFIXES = ("image/", "audio/", "video/", "application/pdf", "text/")
 ORIGIN_STATE_KEY = "origin"
+DEVICE_STATE_KEY = "device_id"
 
 
 def to_genai_parts(message: Message) -> list[types.Part]:
@@ -83,7 +84,9 @@ class DeviceAgentExecutor(AgentExecutor):
         async def progress(text: str) -> None:
             await updater.update_status(TaskState.TASK_STATE_WORKING, say(text))
 
-        origin = Origin(context.call_context.state.get(ORIGIN_STATE_KEY, Origin.CLIENT))
+        state = context.call_context.state
+        origin = Origin(state.get(ORIGIN_STATE_KEY, Origin.CLIENT))
+        device_id = state.get(DEVICE_STATE_KEY) if origin == Origin.DEVICE else None
         try:
             history = await self._memory.history(
                 task.context_id, call_context=context.call_context, exclude_task_id=task.id
@@ -91,7 +94,9 @@ class DeviceAgentExecutor(AgentExecutor):
             result = await self._orchestrator.run(
                 to_genai_parts(message),
                 history=history,
-                run=RunContext(origin=origin, context_id=task.context_id, task_id=task.id),
+                run=RunContext(
+                    origin=origin, context_id=task.context_id, task_id=task.id, device_id=device_id
+                ),
                 on_progress=progress,
             )
         except LLMError as exc:
@@ -125,6 +130,7 @@ class LocalA2AClient:
         metadata: dict[str, Any] | None = None,
         wait: bool = True,
         origin: Origin = Origin.CLIENT,
+        device_id: str | None = None,
     ) -> Task | Message:
         message = Message(
             message_id=str(uuid.uuid4()),
@@ -136,5 +142,8 @@ class LocalA2AClient:
             message.metadata.update(metadata)
         request = SendMessageRequest(message=message)
         request.configuration.return_immediately = not wait
-        context = ServerCallContext(state={ORIGIN_STATE_KEY: origin.value})
+        state: dict[str, Any] = {ORIGIN_STATE_KEY: origin.value}
+        if device_id:
+            state[DEVICE_STATE_KEY] = device_id
+        context = ServerCallContext(state=state)
         return await self._handler.on_message_send(request, context)

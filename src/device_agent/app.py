@@ -16,7 +16,7 @@ from device_agent.security import BearerTokenMiddleware
 from device_agent.services.approvals import ApprovalNotFoundError, ApprovalStateError
 from device_agent.services.connections import IngestError
 from device_agent.services.devices import DeviceNotFoundError, DeviceValidationError
-from device_agent.services.incidents import IncidentNotFoundError
+from device_agent.services.incidents import IncidentClosedError, IncidentNotFoundError
 from device_agent.services.remote_agents import (
     RemoteAgentConflictError,
     RemoteAgentError,
@@ -30,6 +30,7 @@ ERROR_STATUS: dict[type[Exception], int] = {
     ApprovalNotFoundError: 404,
     RemoteAgentConflictError: 409,
     ApprovalStateError: 409,
+    IncidentClosedError: 409,
     DeviceValidationError: 422,
     IngestError: 422,
     RemoteAgentError: 502,
